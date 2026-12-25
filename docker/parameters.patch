@@ -1,0 +1,94 @@
+diff -ru a/asw_liom/src/lio/Estimator.cpp b/asw_liom/src/lio/Estimator.cpp
+--- a/asw_liom/src/lio/Estimator.cpp
++++ b/asw_liom/src/lio/Estimator.cpp
+@@ -33,6 +33,8 @@
+ 
+ 
+ int Estimator::s_w_s = 5;
++static int s_w_fixed = 0;  // /asw/fixed_window: 0 = upstream behaviour
++static double s_w_period = 60.0;  // /asw/window_period: s of wall-clock time between changes
+ int marg_size = 1;
+ 
+ 
+@@ -78,7 +80,10 @@
+ 
+     aLoopIsClosed = false;
+     // 开启回环检测
+-    loopClosureEnableFlag = true;
++    ros::param::param<bool>("/asw/loop_closure", loopClosureEnableFlag, true);
++    ros::param::param<int>("/asw/fixed_window", s_w_fixed, 0);
++    ros::param::param<double>("/asw/window_period", s_w_period, 60.0);
++    if (s_w_fixed > 0) set_s_w_s(std::min(s_w_fixed, SLIDEWINDOWSIZE - 1));
+     historyKeyframeSearchRadius = 25.0;
+     historyKeyframeSearchTimeDiff = 30.0;
+     historyKeyframeFitnessScore = 0.3;
+@@ -537,7 +542,7 @@
+     while (ros::ok())
+     {
+         rate.sleep();
+-        performLoopClosure();
++        if (loopClosureEnableFlag) performLoopClosure();
+         visualizeLoopClosure();
+     }
+ }
+@@ -1778,7 +1783,7 @@
+             std::cout << "jaco_pose_vec.size(): " << jaco_pose_vec.size() << std::endl;
+             // 间隔delt时间进行一次窗长的调整
+             
+-            if (dt >= 60) {
++            if (dt >= s_w_period && s_w_fixed <= 0) {
+                 // 更新上次改变a的时间
+                 lastChangeTime = currentTime;
+                 
+diff -ru a/asw_liom/src/unionLidarsAligner.cpp b/asw_liom/src/unionLidarsAligner.cpp
+--- a/asw_liom/src/unionLidarsAligner.cpp
++++ b/asw_liom/src/unionLidarsAligner.cpp
+@@ -92,7 +92,7 @@
+ 
+         // 纳秒为单位
+         uint64                                      _hori_start_stamp ;
+-        const uint64 delt_time = 1644348482864430380; // forest01 1644348482.864430380
++        const uint64 delt_time = std::stoull(ros::param::param<std::string>("/asw/lidar_offset_ns", "1644348482864430380")); // forest01 1644348482.864430380
+         // const uint64 delt_time = 1645959893327394970; // indoor01 1645959893.327394970
+         // const uint64 delt_time = 1644348482824525880; // forest02 1644348482.824525880
+         // const uint64 delt_time = 0;
+@@ -356,16 +356,18 @@
+                     // livox_msg_pieces.timebase = interpo_stamp.toNSec();
+                     int pieces_cnt = 0;
+                     // std::cout <<  raw_pts_num << " |  " << piece_pts_num << std::endl;
++                    if(_cut_raw_message_pieces == 1 && _hori_points_stamp_queue.empty()) return;  // no Livox points yet (given extrinsics)
+                     if(_cut_raw_message_pieces == 1 && _velo_queue.size() > 2){
+                         // livox_msg_pieces = livox_msg_in_distort;
+                         // Align the begining timestamp of each frame
+                         ROS_INFO_STREAM( " _velo_queue size : " << _velo_queue.size() << " | Hori points queue size: " << _hori_points_queue.size() );
+ 
+                         uint64 hori_pts_front_stamp = _hori_start_stamp + _hori_points_stamp_queue.front();
+-                        while(_velo_queue.begin()->header.stamp.toNSec() < hori_pts_front_stamp ){
++                        while(!_velo_queue.empty() && _velo_queue.begin()->header.stamp.toNSec() < hori_pts_front_stamp ){
+                             ROS_WARN("Pop front");
+                             _velo_queue.erase(_velo_queue.begin());
+                         }
++                        if(_velo_queue.size() < 2) return;
+                         auto velo_start_stamp  = _velo_queue[0].header.stamp.toNSec();
+                         auto velo_end_stamp  = _velo_queue[1].header.stamp.toNSec();
+                         livox_ros_driver::CustomMsg livox_aligned_msg;
+diff -ru a/asw_liom/src/unionPoseEstimation.cpp b/asw_liom/src/unionPoseEstimation.cpp
+--- a/asw_liom/src/unionPoseEstimation.cpp
++++ b/asw_liom/src/unionPoseEstimation.cpp
+@@ -120,7 +120,7 @@
+ //indoor03
+ // const double delt_time = 1645462351.96935;
+ // forest01
+-const double delt_time = 1644348482.95416;
++double delt_time = 1644348482.95416;
+ // indoor01 
+ // const double delt_time = 1645959893.327394970;
+ // forest02 
+@@ -1200,6 +1200,7 @@
+     ros::init(argc, argv, "union_PoseEstimation");
+     // ros::NodeHandle nodeHandler("~");
+     ros::NodeHandle nodeHandler ;
++    ros::param::param<double>("/asw/imu_offset_s", delt_time, delt_time);
+ 
+     if(!ros::param::get("~filter_parameter_corner",filter_parameter_corner )){
+         filter_parameter_corner = 0.2;
